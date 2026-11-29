@@ -12,6 +12,11 @@
 //! - reaction:    `{conversationId, contentType: "reaction", reference, content: "👍",
 //!                  action?: "added" | "removed"}`
 //! - reply:       `{conversationId, contentType: "reply", reference, content: "..."}`
+//! - receipt:     `{conversationId, contentType: "transactionReference",
+//!                  transactionReference: {networkId, reference, namespace?, metadata?}}`
+//! - request:     `{conversationId, contentType: "walletSendCalls",
+//!                  walletSendCalls: {version?, chainId, from?, calls: [{to?, data?, value?,
+//!                  gas?, metadata?}], capabilities?}}`
 //!
 //! `reference` is the id of the earlier message (the `id` of an incoming envelope).
 //!
@@ -87,6 +92,20 @@ pub fn encode(msg: &Value) -> Result<(String, Vec<u8>, bool)> {
         "reply" => {
             let s = |k: &str| msg.get(k).and_then(Value::as_str).unwrap_or("");
             Ok((topic, codec::encode_reply_text(s("reference"), s("content"))?, true))
+        }
+        // A transaction receipt: `transactionReference` is `{networkId, reference, ...}`.
+        "transactionReference" => {
+            let receipt = msg
+                .get("transactionReference")
+                .ok_or_else(|| anyhow!("transactionReference message without `transactionReference`"))?;
+            Ok((topic, codec::encode_transaction_reference(receipt)?, true))
+        }
+        // A request to sign and send calls: `walletSendCalls` is `{chainId, from, calls, ...}`.
+        "walletSendCalls" => {
+            let request = msg
+                .get("walletSendCalls")
+                .ok_or_else(|| anyhow!("walletSendCalls message without `walletSendCalls`"))?;
+            Ok((topic, codec::encode_wallet_send_calls(request)?, true))
         }
         "attachment" => {
             let file = FileItem {

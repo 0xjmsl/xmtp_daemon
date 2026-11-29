@@ -212,6 +212,8 @@ For the next inbox, repeat the last three lines with another name and port (`bob
 | A2UI interface and its actions (`publicos.dev/a2ui`) | yes | yes, with a fallback line |
 | Reaction (`xmtp.org/reaction`) | yes: `contentType: "reaction"`, `content` = the emoji, `reaction: {reference, action, schema}` | yes: `{contentType: "reaction", reference, content, action?}` |
 | Reply (`xmtp.org/reply`) | yes: the inner message as usual, plus `replyTo` = the id it answers | text replies: `{contentType: "reply", reference, content}` |
+| Transaction receipt (`xmtp.org/transactionReference`) | yes: `contentType: "transactionReference"`, `content` = one line about it, `transactionReference: {namespace?, networkId, reference, metadata?}` (`reference` is the hash; a wrapped object or a numeric `networkId` is straightened) | yes: `{contentType: "transactionReference", transactionReference: {networkId, reference, metadata?}}` |
+| Transaction request (`xmtp.org/walletSendCalls`) | yes: `contentType: "walletSendCalls"`, `content` = one line about it, `walletSendCalls: {version, chainId, from, calls, capabilities?}` | yes: `{contentType: "walletSendCalls", walletSendCalls: {chainId, calls: [{to?, data?, value?, gas?, metadata?}], from?, version?}}` |
 | Other types | logged, not forwarded | no |
 
 `reference` is a message id: the `id` of an incoming envelope, or the `id` `/send` returned.

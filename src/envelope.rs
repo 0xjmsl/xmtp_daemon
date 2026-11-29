@@ -73,6 +73,15 @@ pub struct Incoming {
     /// is the reply itself (text, or a file).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// A transaction receipt: `{namespace?, networkId, reference, metadata?}`;
+    /// `reference` is the transaction hash. `content` is one line about it.
+    /// The metadata is the sender's word: check the chain before trusting it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transaction_reference: Option<serde_json::Value>,
+    /// A request to sign and send calls: `{version, chainId, from, calls,
+    /// capabilities?}`. `content` is one line about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallet_send_calls: Option<serde_json::Value>,
 }
 
 fn b64(data: &[u8]) -> String {
@@ -205,6 +214,8 @@ pub async fn build(
         a2ui: None,
         reaction: None,
         reply_to: None,
+        transaction_reference: None,
+        wallet_send_calls: None,
     };
 
     // A reply is its inner message plus the id it answers.
@@ -259,6 +270,16 @@ pub async fn build(
         Content::A2ui(payload) => {
             env.content_type = "a2ui";
             env.a2ui = Some(payload.clone());
+        }
+        Content::TransactionReference(v) => {
+            env.content_type = "transactionReference";
+            env.content = crate::codec::describe_transaction_reference(v);
+            env.transaction_reference = Some(v.clone());
+        }
+        Content::WalletSendCalls(v) => {
+            env.content_type = "walletSendCalls";
+            env.content = crate::codec::describe_wallet_send_calls(v);
+            env.wallet_send_calls = Some(v.clone());
         }
         Content::Unsupported { type_id, .. } => {
             tracing::info!(id = %m.id, %type_id, "unsupported type, not forwarded");

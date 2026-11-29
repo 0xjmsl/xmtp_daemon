@@ -246,3 +246,119 @@ fn outgoing_reaction_and_reply_shapes() {
     assert_eq!(codec::type_of(&b).as_deref(), Some("xmtp.org/reply"));
     assert!(outgoing::encode(&json!({"conversationId": "c", "contentType": "reply", "content": "yes"})).is_err());
 }
+
+#[tokio::test]
+async fn transaction_reference_roundtrip() {
+    let receipt = serde_json::json!({
+        "networkId": "4489",
+        "reference": "0xabc123",
+        "metadata": {
+            "transactionType": "transfer",
+            "currency": "OX",
+            "amount": 100000000000000000000u128 as f64,
+            "decimals": 18,
+            "fromAddress": "0x1111111111111111111111111111111111111111",
+            "toAddress": "0x2222222222222222222222222222222222222222",
+        },
+    });
+    let bytes = codec::encode_transaction_reference(&receipt).unwrap();
+    assert_eq!(codec::type_of(&bytes).as_deref(), Some("xmtp.org/transactionReference"));
+    match codec::decode(&bytes).await.unwrap() {
+        Content::TransactionReference(v) => {
+            assert_eq!(v["reference"], "0xabc123");
+            assert_eq!(v["networkId"], "4489");
+            assert_eq!(v["metadata"]["currency"], "OX");
+            assert_eq!(
+                codec::describe_transaction_reference(&v),
+                "Transaction 0xabc123 on network 4489: 100 OX"
+            );
+        }
+        other => panic!("expected TransactionReference, got {other:?}"),
+    }
+}
+
+#[test]
+fn transaction_reference_takes_the_shapes_seen_in_the_wild() {
+    // Wrapped under its own name, the network as a number, partial metadata.
+    let wrapped = serde_json::json!({
+        "transactionReference": {
+            "networkId": 8453,
+            "reference": "0xdef",
+            "metadata": {"transactionType": "transfer", "fromAddress": "0x1"},
+        }
+    });
+    let v = codec::transaction_reference(&wrapped).unwrap();
+    assert_eq!(v["networkId"], "8453");
+    assert_eq!(v["reference"], "0xdef");
+    assert_eq!(codec::describe_transaction_reference(&v), "Transaction 0xdef on network 8453");
+    // No hash is not a receipt.
+    assert!(codec::transaction_reference(&serde_json::json!({"networkId": "1"})).is_err());
+    assert!(codec::encode_transaction_reference(&serde_json::json!({"reference": " "})).is_err());
+}
+
+#[tokio::test]
+async fn wallet_send_calls_roundtrip() {
+    let request = serde_json::json!({
+        "version": "1.0",
+        "chainId": "0x1189",
+        "from": "",
+        "calls": [{
+            "to": "0x3333333333333333333333333333333333333333",
+            "data": "0xa9059cbb",
+            "value": "0x0",
+            "metadata": {
+                "description": "Coffee",
+                "transactionType": "transfer",
+                "currency": "OX",
+                "amount": "2500000000000000000",
+                "decimals": 18,
+            },
+        }],
+    });
+    let bytes = codec::encode_wallet_send_calls(&request).unwrap();
+    assert_eq!(codec::type_of(&bytes).as_deref(), Some("xmtp.org/walletSendCalls"));
+    match codec::decode(&bytes).await.unwrap() {
+        Content::WalletSendCalls(v) => {
+            assert_eq!(v["chainId"], "0x1189");
+            assert_eq!(v["calls"][0]["metadata"]["amount"], "2500000000000000000");
+            assert_eq!(
+                codec::describe_wallet_send_calls(&v),
+                "Transaction request: 1 call on chain 0x1189: 2.5 OX"
+            );
+        }
+        other => panic!("expected WalletSendCalls, got {other:?}"),
+    }
+}
+
+#[test]
+fn wallet_send_calls_needs_a_chain_and_calls() {
+    assert!(codec::wallet_send_calls(&serde_json::json!({"chainId": "0x1", "calls": []})).is_err());
+    assert!(codec::wallet_send_calls(&serde_json::json!({"calls": [{"to": "0x1"}]})).is_err());
+    assert!(codec::wallet_send_calls(&serde_json::json!({"chainId": "0x1", "calls": ["x"]})).is_err());
+    let v = codec::wallet_send_calls(&serde_json::json!({"chainId": "0x1", "calls": [{"to": "0x1"}]})).unwrap();
+    assert_eq!(v["version"], "1.0");
+    assert_eq!(v["from"], "");
+}
+
+#[test]
+fn outgoing_receipt_and_request_are_encoded() {
+    let receipt = serde_json::json!({
+        "conversationId": "abc",
+        "contentType": "transactionReference",
+        "transactionReference": {"networkId": "4489", "reference": "0xabc"},
+    });
+    let (topic, bytes, push) = xmtp_daemon::outgoing::encode(&receipt).unwrap();
+    assert_eq!(topic, "abc");
+    assert!(push);
+    assert_eq!(codec::type_of(&bytes).as_deref(), Some("xmtp.org/transactionReference"));
+    let request = serde_json::json!({
+        "conversationId": "abc",
+        "contentType": "walletSendCalls",
+        "walletSendCalls": {"chainId": "0x1189", "calls": [{"to": "0x1", "value": "0x0"}]},
+    });
+    let (_, bytes, _) = xmtp_daemon::outgoing::encode(&request).unwrap();
+    assert_eq!(codec::type_of(&bytes).as_deref(), Some("xmtp.org/walletSendCalls"));
+    // The payload is required.
+    let bare = serde_json::json!({"conversationId": "abc", "contentType": "transactionReference"});
+    assert!(xmtp_daemon::outgoing::encode(&bare).is_err());
+}

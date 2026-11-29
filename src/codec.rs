@@ -60,6 +60,14 @@ pub enum Content {
         reference: String,
         inner: Box<Content>,
     },
+    /// A transaction receipt (`xmtp.org/transactionReference` 1.0, JSON):
+    /// `{namespace?, networkId, reference, metadata?}`; `reference` is the
+    /// transaction hash. The metadata is what the sender says about it.
+    TransactionReference(serde_json::Value),
+    /// A request to sign and send calls (`xmtp.org/walletSendCalls` 1.0,
+    /// JSON, the EIP-5792 shape): `{version, chainId, from, calls: [{to?,
+    /// data?, value?, gas?, metadata?}], capabilities?}`.
+    WalletSendCalls(serde_json::Value),
     /// Anything we don't handle yet: type + fallback.
     Unsupported {
         type_id: String,
@@ -194,6 +202,157 @@ pub fn encode_reply_text(reference: &str, text: &str) -> Result<Vec<u8>> {
 
 pub fn encode_read_receipt() -> Vec<u8> {
     encoded("readReceipt", Vec::new(), HashMap::new(), None)
+}
+
+/// A transaction receipt in its one shape: `{namespace?, networkId,
+/// reference, metadata?}`, `networkId` a string. Some senders wrap the object
+/// under a `transactionReference` key or write `networkId` as a number; both
+/// are accepted and straightened here. The metadata is kept as it came.
+pub fn transaction_reference(v: &serde_json::Value) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let v = match v.get("transactionReference") {
+        Some(inner) if inner.is_object() => inner,
+        _ => v,
+    };
+    let reference = v
+        .get("reference")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| anyhow!("transaction receipt without reference"))?;
+    let network = match v.get("networkId") {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let mut out = serde_json::Map::new();
+    if let Some(ns) = v.get("namespace").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out.insert("namespace".into(), ns.into());
+    }
+    out.insert("networkId".into(), network.into());
+    out.insert("reference".into(), reference.into());
+    if let Some(meta) = v.get("metadata").filter(|m| m.is_object()) {
+        out.insert("metadata".into(), meta.clone());
+    }
+    Ok(Value::Object(out))
+}
+
+/// A request to send calls in its one shape: `{version, chainId, from,
+/// calls: [...], capabilities?}`. At least one call, each an object. What a
+/// call does is not checked here: the wallet that is asked decides.
+pub fn wallet_send_calls(v: &serde_json::Value) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let v = match v.get("walletSendCalls") {
+        Some(inner) if inner.is_object() => inner,
+        _ => v,
+    };
+    let calls = v
+        .get("calls")
+        .and_then(Value::as_array)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| anyhow!("transaction request without calls"))?;
+    if calls.iter().any(|c| !c.is_object()) {
+        return Err(anyhow!("a call of the transaction request is not an object"));
+    }
+    let chain = match v.get("chainId") {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err(anyhow!("transaction request without chainId")),
+    };
+    let s = |k: &str, default: &str| {
+        v.get(k).and_then(Value::as_str).unwrap_or(default).trim().to_string()
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("version".into(), s("version", "1.0").into());
+    out.insert("chainId".into(), chain.into());
+    out.insert("from".into(), s("from", "").into());
+    out.insert("calls".into(), Value::Array(calls.clone()));
+    if let Some(c) = v.get("capabilities").filter(|c| c.is_object()) {
+        out.insert("capabilities".into(), c.clone());
+    }
+    Ok(Value::Object(out))
+}
+
+/// An amount in a token's smallest unit, written the way a person reads it.
+/// The value may be a JSON number or a decimal string. For display only.
+fn human_amount(raw: Option<&serde_json::Value>, decimals: Option<&serde_json::Value>) -> Option<String> {
+    let raw = match raw? {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    let decimals = decimals.and_then(serde_json::Value::as_u64).unwrap_or(0).min(36) as i32;
+    let value = raw / 10f64.powi(decimals);
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let text = format!("{value:.6}");
+    Some(text.trim_end_matches('0').trim_end_matches('.').to_string())
+}
+
+/// One line about a receipt, for a bot that reads text: the hash, the
+/// network, and the amount when the sender gave one.
+pub fn describe_transaction_reference(v: &serde_json::Value) -> String {
+    let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+    let mut line = format!("Transaction {}", s("reference"));
+    if !s("networkId").is_empty() {
+        line.push_str(&format!(" on network {}", s("networkId")));
+    }
+    if let Some(meta) = v.get("metadata") {
+        if let Some(amount) = human_amount(meta.get("amount"), meta.get("decimals")) {
+            let currency = meta.get("currency").and_then(serde_json::Value::as_str).unwrap_or("");
+            line.push_str(&format!(": {amount} {currency}"));
+        }
+    }
+    line.trim_end().to_string()
+}
+
+/// One line about a request: how many calls, on which chain, and the amount
+/// of the first call when its metadata gives one.
+pub fn describe_wallet_send_calls(v: &serde_json::Value) -> String {
+    let calls = v.get("calls").and_then(serde_json::Value::as_array);
+    let n = calls.map(Vec::len).unwrap_or(0);
+    let chain = v.get("chainId").and_then(serde_json::Value::as_str).unwrap_or("");
+    let mut line = format!(
+        "Transaction request: {n} call{} on chain {chain}",
+        if n == 1 { "" } else { "s" }
+    );
+    if let Some(meta) = calls.and_then(|c| c.first()).and_then(|c| c.get("metadata")) {
+        if let Some(amount) = human_amount(meta.get("amount"), meta.get("decimals")) {
+            let currency = meta.get("currency").and_then(serde_json::Value::as_str).unwrap_or("");
+            line.push_str(&format!(": {amount} {currency}"));
+        }
+    }
+    line.trim_end().to_string()
+}
+
+/// A transaction receipt (`xmtp.org/transactionReference` 1.0): flat JSON,
+/// only the fields that are set. Apps that do not know the type show the
+/// fallback, which names the hash.
+pub fn encode_transaction_reference(v: &serde_json::Value) -> Result<Vec<u8>> {
+    let body = transaction_reference(v)?;
+    let reference = body["reference"].as_str().unwrap_or_default().to_string();
+    Ok(encoded(
+        "transactionReference",
+        serde_json::to_vec(&body)?,
+        HashMap::new(),
+        Some(format!(
+            "[Crypto transaction] Use a blockchain explorer to learn more using the transaction hash: {reference}"
+        )),
+    ))
+}
+
+/// A request to sign and send calls (`xmtp.org/walletSendCalls` 1.0): flat
+/// JSON. The fallback carries the request itself, as other XMTP clients do.
+pub fn encode_wallet_send_calls(v: &serde_json::Value) -> Result<Vec<u8>> {
+    let body = wallet_send_calls(v)?;
+    let json = serde_json::to_string(&body)?;
+    Ok(encoded(
+        "walletSendCalls",
+        json.clone().into_bytes(),
+        HashMap::new(),
+        Some(format!("[Transaction request generated]: {json}")),
+    ))
 }
 
 /// A menu of buttons (`coinbase.com/actions` 1.0, JSON):
@@ -376,6 +535,18 @@ pub async fn decode(bytes: &[u8]) -> Result<Content> {
                 emoji: s("content"),
                 schema: s("schema"),
             })
+        }
+
+        "transactionReference" if authority == "xmtp.org" => {
+            let v: serde_json::Value =
+                serde_json::from_slice(&ec.content).context("transaction receipt is not JSON")?;
+            Ok(Content::TransactionReference(transaction_reference(&v)?))
+        }
+
+        "walletSendCalls" if authority == "xmtp.org" => {
+            let v: serde_json::Value =
+                serde_json::from_slice(&ec.content).context("transaction request is not JSON")?;
+            Ok(Content::WalletSendCalls(wallet_send_calls(&v)?))
         }
 
         // Inline: the file bytes ARE the content.
