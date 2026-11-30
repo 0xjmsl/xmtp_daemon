@@ -340,3 +340,33 @@ pub fn deny_conversation(topic: String) -> Result<bool> {
         .map_err(|e| anyhow!("Failed to deny conversation: {e}"))?;
     Ok(true)
 }
+
+// ---------------------------------------------------------------------------
+// Bring this inbox's other installations into every conversation
+// ---------------------------------------------------------------------------
+
+/// For every conversation this installation is in (any type, any consent):
+/// sync it, then add the installations of its member inboxes that are missing
+/// from it. Used when a new installation of OUR inbox was just registered and
+/// must be in every conversation before this one goes away (wallet rotation).
+/// Returns (conversations updated, topics that failed).
+pub async fn update_installations_everywhere() -> Result<(usize, Vec<String>)> {
+    let client = get_client_arc()?;
+    let groups = client
+        .find_groups(GroupQueryArgs::default())
+        .map_err(|e| anyhow!("Failed to list conversations: {e}"))?;
+    let mut ok = 0usize;
+    let mut failed = Vec::new();
+    for group in groups {
+        let topic = group_id_to_topic(&group.group_id);
+        let _ = group.sync().await;
+        match group.update_installations().await {
+            Ok(()) => ok += 1,
+            Err(e) => {
+                tracing::warn!(%topic, "update_installations failed: {e}");
+                failed.push(topic);
+            }
+        }
+    }
+    Ok((ok, failed))
+}

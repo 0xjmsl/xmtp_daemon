@@ -448,3 +448,44 @@ mod tests {
         assert!(result.is_err(), "Should reject invalid key length");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Change the recovery identity (with active client)
+// ---------------------------------------------------------------------------
+
+/// Make another wallet address the inbox's recovery identity.
+/// Signed by the CURRENT recovery wallet. The new address should already be a
+/// member of the inbox (`add_account`); the old one can then be removed with
+/// `remove_account`, signed by the new recovery key.
+pub async fn change_recovery(
+    current_recovery_private_key: Vec<u8>,
+    new_recovery_address: String,
+) -> Result<bool> {
+    let client = get_client_arc()?;
+
+    let new_identifier = Identifier::eth(&new_recovery_address)
+        .map_err(|e| anyhow!("Invalid new recovery address: {e}"))?;
+
+    let mut sig_request = client
+        .identity_updates()
+        .change_recovery_identifier(new_identifier)
+        .await
+        .map_err(|e| anyhow!("Failed to create recovery change request: {e}"))?;
+
+    let text = sig_request.signature_text();
+    let sig_bytes = eip191_sign(&current_recovery_private_key, &text)?;
+    let unverified = UnverifiedSignature::new_recoverable_ecdsa(sig_bytes);
+    let verifier = client.scw_verifier();
+    sig_request
+        .add_signature(unverified, &*verifier)
+        .await
+        .map_err(|e| anyhow!("Failed to add signature: {e}"))?;
+
+    client
+        .identity_updates()
+        .apply_signature_request(sig_request)
+        .await
+        .map_err(|e| anyhow!("Failed to apply recovery change: {e}"))?;
+
+    Ok(true)
+}

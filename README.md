@@ -222,6 +222,7 @@ For the next inbox, repeat the last three lines with another name and port (`bob
 
 - **One daemon per database.** Never run two copies on the same `XMTP_DB_DIR`.
 - **Each new database is a new "installation"** of the inbox, and an XMTP inbox holds at most 10. `cargo run --example inbox_state -- <inboxId>` lists them without logging in.
+- **Replacing the wallet key of an inbox** (same inbox id, same conversations): stop the daemon, then `cargo run --release --example rotate_wallet` prints the inbox state and the plan, and `-- --go` does it. It needs `XMTP_NEW_KEY_FILE` beside the daemon's own variables (the new key is created if the file is missing, and never printed). Removing a wallet from an inbox revokes every installation that wallet created, so the tool first gives the new wallet its own installation, brings it into every conversation, checks that it sees them all, and only then moves the recovery identity and removes the old wallet. A step already done is skipped, so a run that stopped half way can be run again. The message history of the old local database is not carried over. The two calls it adds to the library: `signing::change_recovery` and `conversations::update_installations_everywhere`.
 - Keep `XMTP_HTTP_ADDR` on localhost: `/send` has no authentication.
 
 ## For AI agents
