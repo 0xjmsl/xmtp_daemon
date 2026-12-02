@@ -324,8 +324,13 @@ pub async fn initialize_client(
     //    which implements XmtpApi + XmtpQuery (required by Client::builder).
     use xmtp_api::ApiClientWrapper;
     use xmtp_api_d14n::MessageBackendBuilder;
+    // Keep each conversation's cursor in the client DB, as libxmtp's own bindings do.
+    // Without a cursor store the backend answers 0 for every conversation: every
+    // stream subscribes from the start and every sync pages the whole history.
+    use xmtp_mls::cursor_store::SqliteCursorStore;
 
     let api_client = MessageBackendBuilder::default()
+        .cursor_store(SqliteCursorStore::new(store.db()))
         .v3_host(grpc_host)
         .maybe_gateway_host(None::<String>)
         .is_secure(is_secure)
@@ -334,6 +339,7 @@ pub async fn initialize_client(
         .build()
         .map_err(|e| anyhow!("Failed to build API client: {e}"))?;
     let sync_api_client = MessageBackendBuilder::default()
+        .cursor_store(SqliteCursorStore::new(store.db()))
         .v3_host(grpc_host)
         .maybe_gateway_host(None::<String>)
         .is_secure(is_secure)
@@ -425,6 +431,7 @@ pub async fn initialize_client(
 
                     // Rebuild API clients (consumed by first attempt)
                     let api_client2 = MessageBackendBuilder::default()
+                        .cursor_store(SqliteCursorStore::new(store2.db()))
                         .v3_host(grpc_host)
                         .maybe_gateway_host(None::<String>)
                         .is_secure(is_secure)
@@ -433,6 +440,7 @@ pub async fn initialize_client(
                         .build()
                         .map_err(|e| anyhow!("Failed to build API client (retry): {e}"))?;
                     let sync_api_client2 = MessageBackendBuilder::default()
+                        .cursor_store(SqliteCursorStore::new(store2.db()))
                         .v3_host(grpc_host)
                         .maybe_gateway_host(None::<String>)
                         .is_secure(is_secure)
